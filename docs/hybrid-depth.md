@@ -55,6 +55,29 @@ and abuse-cost monitoring appropriate for your deployment. If adding an R2
 custom domain, configure CORS to allow GET and HEAD with the Range header
 from your site's origin, and expose Content-Range/Accept-Ranges as appropriate.
 
+## Reproduce a coarse trial without downloading the full grid
+
+The Australian Antarctic Division publishes a [GEBCO 2026 Cloud-Optimized
+GeoTIFF](https://source.coop/ausantarctic/gebco), derived from the
+[GEBCO_2026 Grid](https://doi.org/10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa).
+Use its 10,800 × 5,400 overview for a first-pass test; GDAL can fetch that
+overview by byte range rather than downloading the full-resolution grid.
+
+```sh
+GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR gdal_translate -ovr 2 \
+  -co TILED=YES -co COMPRESS=DEFLATE \
+  /vsicurl/https://data.source.coop/ausantarctic/gebco/GEBCO_2026.tif GEBCO2026_overview.tif
+python scripts/build_global_depth.py GEBCO2026_overview.tif global_depth.mbtiles --max-zoom 5
+pmtiles convert global_depth.mbtiles GEBCO_2026_Global_TerrainRGB_Z5.pmtiles
+pmtiles verify GEBCO_2026_Global_TerrainRGB_Z5.pmtiles
+```
+
+Use the trial for broad screening only. Away from the equator the Web Mercator
+distortion increases, and zooming beyond z5 does not increase source detail.
+Before promoting it, check sample depths, branch size, HTTPS Range GETs,
+and inside/outside transitions on desktop and mobile. Keep the existing
+regional archive and independent basemap as the rollback path.
+
 ## Rendering behaviour and safeguards
 
 - When both archives exist, MapLibre shows the **global** tier at overview
@@ -66,6 +89,10 @@ from your site's origin, and expose Content-Range/Accept-Ranges as appropriate.
   the existing regional highlighter remains operational.
 - When the regional archive is absent, global alone can still work.
 - Inputs for range, opacity and colour picker update whichever tier is active.
+  Invalid depth limits hide the overlay rather than leaving stale shading visible.
+- If the global archive is unavailable, regional highlighting stays active only
+  where the viewport intersects its coverage, including wraparound views.
+  Both archives must pass a small HTTP range and PMTiles v3 signature probe.
 - The regional switch is camera-centre-based rather than exact per-pixel
   masking; when a viewport straddles the regional boundary, the active tier
   applies to that viewport. This avoids overlap artifacts but means the

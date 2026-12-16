@@ -57,7 +57,7 @@
   function readRange() {
     const shallow = Number(minInput.value);
     const deep = Number(maxInput.value);
-    if (!Number.isFinite(shallow) || !Number.isFinite(deep) ||
+    if (!Number.isInteger(shallow) || !Number.isInteger(deep) ||
         minInput.value.trim() === "" || maxInput.value.trim() === "" ||
         shallow < 0 || deep > 8000 || shallow >= deep) {
       return null;
@@ -91,25 +91,52 @@
       p.lat >= regionalBounds.south && p.lat <= regionalBounds.north;
   }
 
+  function viewportIntersectsRegion() {
+    const view = map.getBounds();
+    if (view.getNorth() < regionalBounds.south ||
+        view.getSouth() > regionalBounds.north) return false;
+    // MapLibre bounds may be unwrapped across ±180°.
+    const west = view.getWest(), east = view.getEast();
+    const span = east >= west ? east - west : ((east - west) % 360 + 360) % 360;
+    if (span >= 360) return true;
+    const start = ((west + 180) % 360 + 360) % 360 - 180;
+    const end = start + span;
+    return [-360, 0, 360].some(offset =>
+      end >= regionalBounds.west + offset && start <= regionalBounds.east + offset);
+  }
+
   function activeTier() {
-    if (regionalReady && (!globalReady ||
-      (map.getZoom() >= regionalDetailZoom && isInRegion()))) return "regional";
-    return globalReady ? "global" : regionalReady ? "regional" : null;
+    if (globalReady) {
+      return regionalReady && map.getZoom() >= regionalDetailZoom && isInRegion()
+        ? "regional" : "global";
+    }
+    return regionalReady && viewportIntersectsRegion() ? "regional" : null;
+  }
+
+  function hideDepthLayers() {
+    for (const id of [layerId, globalLayerId]) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "none");
+    }
   }
 
   function updateDepthStyle() {
-    const range = readRange();
-    if (!range) {
-      setMessage("Enter a valid depth range: 0–8000 m, minimum less than maximum.", "error");
-      return;
-    }
-    const tier = activeTier();
-    if (!tier) {
-      enabled.disabled = true;
+    enabled.disabled = !regionalReady && !globalReady;
+    if (enabled.disabled) {
+      hideDepthLayers();
       setMessage("Depth tiles unavailable. Basemap and other layers still work.");
       return;
     }
-    enabled.disabled = false;
+    const range = readRange();
+    const tier = activeTier();
+    if (!range || !tier) {
+      hideDepthLayers();
+      if (!range) {
+        setMessage("Enter whole metres from 0 to 8,000, with minimum less than maximum.", "error");
+      } else {
+        setMessage("Depth highlighting is regional only. Pan back to 114–180°E, 45–64°S.");
+      }
+      return;
+    }
     try {
       const ramp = colorForDepths(range[0], range[1]);
       const opacity = Number(opacityInput.value) / 100;
@@ -121,7 +148,7 @@
           enabled.checked && tier === name ? "visible" : "none");
       }
       const detail = tier === "regional" ? "regional detail" : "global overview (coarse)";
-      const note = !globalReady ? " Global elevation archive not yet deployed." : "";
+      const note = !globalReady ? " Global depth highlighting is unavailable." : "";
       setMessage(enabled.checked
         ? "Highlighting " + range[0].toLocaleString() + "–" +
           range[1].toLocaleString() + " m · " + detail + " · GEBCO 2026." + note
@@ -176,12 +203,27 @@
     }, map.getLayer("contour-lines") ? "contour-lines" : undefined);
   }
 
+  async function validateArchive(url) {
+    // HEAD only verifies existence, not browser-readable range GETs.
+    const response = await fetch(url, {
+      headers: {Range: "bytes=0-15"}, cache: "no-store",
+      signal: AbortSignal.timeout(8000)
+    });
+    if (response.status !== 206) {
+      await response.body?.cancel();
+      throw Error("Expected HTTP 206, received " + response.status);
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length !== 16 || String.fromCharCode(...bytes.slice(0, 7)) !== "PMTiles" ||
+        bytes[7] !== 3) throw Error("Expected a PMTiles v3 header.");
+  }
+
   async function findRegional() {
     for (const candidate of filenames) {
       const url = new URL("./" + candidate, window.location.href).href;
       try {
-        const response = await fetch(url, {method:"HEAD",cache:"no-store"});
-        if (response.ok) return {url,candidate};
+        await validateArchive(url);
+        return {url, candidate};
       } catch (error) {
         console.debug("Regional archive check:", candidate, error);
       }
@@ -192,17 +234,7 @@
   async function findGlobal() {
     const url = new URL(globalArchive, window.location.href);
     if (!["https:", "http:"].includes(url.protocol)) throw Error("Invalid archive URL");
-    // Validate byte-range support and PMTiles magic bytes before enabling.
-    const response = await fetch(url.href, {
-      headers: {Range:"bytes=0-15"}, cache:"no-store"
-    });
-    if (response.status !== 206) {
-      if (response.body) await response.body.cancel();
-      throw Error("Global archive requires HTTP 206 byte-range responses.");
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (String.fromCharCode(...bytes.slice(0,7)) !== "PMTiles")
-      throw Error("Invalid PMTiles file signature.");
+    await validateArchive(url.href);
     return url.href;
   }
 
