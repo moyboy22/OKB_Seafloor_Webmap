@@ -13,33 +13,49 @@
   let vertices = [];
   let cursorPosition = null;
 
+  // Match the entire coordinate so stray punctuation or letters cannot
+  // silently turn part of a mistyped number into minutes or seconds.
+  const decimalDegrees = /^([+-]?)(\d+(?:\.\d+)?|\.\d+)\s*°?$/;
+  const degreesMinutes = /^([+-]?)(\d+)(?:\s*°\s*|\s+)(\d+(?:\.\d+)?)\s*'?$/;
+  const degreesMinutesSeconds = /^([+-]?)(\d+)(?:\s*°\s*|\s+)(\d+)(?:\s*'\s*|\s+)(\d+(?:\.\d+)?)\s*"?$/;
+  const colonMinutes = /^([+-]?)(\d+)\s*:\s*(\d+(?:\.\d+)?)$/;
+  const colonSeconds = /^([+-]?)(\d+)\s*:\s*(\d+)\s*:\s*(\d+(?:\.\d+)?)$/;
+
   const asDegrees = (value, axis) => {
-    const raw = String(value || "").trim().toUpperCase()
+    let raw = String(value ?? "").trim().toUpperCase()
       .replace(/[º˚]/g, "°").replace(/[′’]/g, "'")
-      .replace(/[″“”]/g, '"');
+      .replace(/[″“”]/g, '"').replace(/−/g, "-");
     if (!raw) throw Error("Enter both latitude and longitude.");
-    const hemis = raw.match(/[NSEW]/g) || [];
-    if (hemis.length > 1) throw Error("Use only one compass direction per coordinate.");
-    const hemi = hemis[0] || "";
+    const prefix = raw.match(/^[NSEW]/)?.[0] || "";
+    if (prefix) raw = raw.slice(1).trim();
+    const suffix = raw.match(/[NSEW]$/)?.[0] || "";
+    if (suffix) raw = raw.slice(0, -1).trim();
+    if (prefix && suffix) throw Error("Use only one compass direction per coordinate.");
+    const hemi = prefix || suffix;
     if ((axis === "lat" && /[EW]/.test(hemi)) ||
         (axis === "lon" && /[NS]/.test(hemi))) {
       throw Error("The compass direction does not match the coordinate.");
     }
-    const values = (raw.match(/\d+(?:\.\d+)?/g) || []).map(Number);
-    if (values.length < 1 || values.length > 3 ||
-        values.some(n => !Number.isFinite(n))) {
-      throw Error("Use decimal degrees or degrees, minutes and seconds.");
-    }
-    if ((values[1] || 0) >= 60 || (values[2] || 0) >= 60) {
+
+    const parts = decimalDegrees.exec(raw) || degreesMinutes.exec(raw) ||
+      degreesMinutesSeconds.exec(raw) || colonMinutes.exec(raw) || colonSeconds.exec(raw);
+    if (!parts) throw Error("Use decimal degrees, degrees and minutes, or degrees, minutes and seconds.");
+
+    const [, explicitSign, degreePart, minutePart = "0", secondPart = "0"] = parts;
+    const degrees = Number(degreePart), minutes = Number(minutePart), seconds = Number(secondPart);
+    if (minutes >= 60 || seconds >= 60) {
       throw Error("Minutes and seconds must be less than 60.");
     }
-    const dec = values[0] + (values[1] || 0) / 60 + (values[2] || 0) / 3600;
-    const sign = /[SW]/.test(hemi) || (!hemi && raw.startsWith("-")) ? -1 : 1;
-    const answer = sign * dec;
-    if (Math.abs(answer) > (axis === "lat" ? 90 : 180)) {
+    const southOrWest = /[SW]/.test(hemi);
+    if (hemi && explicitSign && (explicitSign === "-") !== southOrWest) {
+      throw Error("The sign and compass direction disagree. Use one or make them match.");
+    }
+    const limit = axis === "lat" ? 90 : 180;
+    if (degrees > limit || (degrees === limit && (minutes !== 0 || seconds !== 0))) {
       throw Error(axis === "lat" ? "Latitude must be within ±90°." : "Longitude must be within ±180°.");
     }
-    return answer;
+    const decimal = degrees + minutes / 60 + seconds / 3600;
+    return southOrWest || explicitSign === "-" ? -decimal : decimal;
   };
 
   document.getElementById("coordinate-go-form").addEventListener("submit", event => {
